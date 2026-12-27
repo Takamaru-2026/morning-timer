@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>朝タイマー（曜日自動切替）</title>
+<style>
+  body { margin:0; background:#0b0f17; color:#e5e7eb; font-family:system-ui,sans-serif; display:flex; justify-content:center; padding:16px; }
+  .app { width:100%; max-width:440px; background:#131a26; border:1px solid #253044; border-radius:16px; padding:18px; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .tab { flex:1; min-width:44px; padding:8px 4px; border-radius:8px; border:1px solid #2b3850; background:#1a2333; color:#cbd5e1; cursor:pointer; }
+  .tab.active { background:#2563eb; color:#fff; border-color:#3b82f6; }
+  .meta { font-size:13px; color:#94a3b8; margin-bottom:8px; }
+  .phase { font-size:18px; font-weight:700; color:#38bdf8; }
+  .exercise { font-size:20px; font-weight:700; margin:4px 0; }
+  .time { font-size:64px; font-weight:800; text-align:center; margin:12px 0; font-variant-numeric:tabular-nums; }
+  .controls { display:flex; gap:8px; margin-bottom:12px; }
+  button.ctrl { flex:1; padding:12px; font-size:16px; font-weight:700; border-radius:10px; border:0; cursor:pointer; }
+  #startBtn { background:#16a34a; color:#fff; }
+  #resetBtn { background:#334155; color:#fff; }
+  .rest-opt { display:flex; gap:6px; align-items:center; font-size:13px; color:#cbd5e1; margin-bottom:12px; }
+  .rest-opt button { padding:4px 10px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#e2e8f0; cursor:pointer; }
+  .rest-opt button.active { background:#0ea5e9; color:#0b0f17; border-color:#0ea5e9; font-weight:700; }
+  .note { background:#0d131d; border-radius:10px; padding:12px; font-size:13px; line-height:1.6; color:#cbd5e1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="tabs" id="tabs"></div>
+  <div class="meta" id="menuLabel"></div>
+  <div class="phase" id="phaseLabel">待機中</div>
+  <div class="exercise" id="exerciseLabel">-</div>
+  <div class="time" id="timeLabel">00:00</div>
+  <div class="controls">
+    <button class="ctrl" id="startBtn" type="button">スタート</button>
+    <button class="ctrl" id="resetBtn" type="button">リセット</button>
+  </div>
+  <div class="rest-opt" id="restOpt" style="display:none;">
+    <span>プランA休憩:</span>
+    <button type="button" data-rest="15" class="active">15秒</button>
+    <button type="button" data-rest="20">20秒</button>
+    <button type="button" data-rest="30">30秒</button>
+  </div>
+  <div class="note" id="strengthNote"></div>
+</div>
+<script>
+const DAYS = ["日","月","火","水","木","金","土"];
+const PLAN_A = [
+  "1. ハイニー（もも上げ・早め）",
+  "2. マウンテンクライマー",
+  "3. ノー・ジャンプ バーピー",
+  "4. シャドーボクシング",
+  "5. 高速ハーフスクワット"
+];
+const LIGHT_HIIT = [
+  "1. スロー・ハイニー",
+  "2. ハーフ・スクワット",
+  "3. アームサークル＆サイドステップ",
+  "4. スロー・マウンテンクライマー"
+];
+const STRENGTH = {
+  0: "日曜：オーバーヘッドプレス 2セット → 有酸素 → 60秒ハムストレッチ",
+  1: "月曜：懸垂 2セット → プランA → 60秒ハムストレッチ",
+  2: "火曜：ベンチプレス 2セット → 軽めHIIT 4分 → 60秒ハムストレッチ",
+  3: "水曜：スクワット 2セット → 軽めジョグ 10分 → 60秒ハムストレッチ",
+  4: "木曜：懸垂 2セット → プランA → 60秒ハムストレッチ",
+  5: "金曜：ベンチプレス 2セット → 軽めHIIT 4分 → 60秒ハムストレッチ",
+  6: "土曜：スクワット 2セット → 軽めジョグ 10分 → 60秒ハムストレッチ"
+};
+
+let selectedDay = new Date().getDay();
+let restSec = 15;
+let steps = [];
+let idx = 0;
+let remain = 0;
+let timerId = null;
+let running = false;
+let audioCtx = null;
+
+function beep(freq = 880, ms = 140) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + ms / 1000);
+  } catch (_) {}
+}
+
+function buildSteps(day) {
+  const list = [];
+  if (day === 1 || day === 4) {
+    for (let round = 1; round <= 2; round++) {
+      PLAN_A.forEach((name, i) => {
+        list.push({ phase: `プランA ${round}/2周`, name, sec: 30 });
+        if (!(round === 2 && i === PLAN_A.length - 1)) {
+          list.push({ phase: "休憩（足踏み）", name: "呼吸を整える", sec: restSec });
+        }
+      });
+    }
+  } else if (day === 2 || day === 5) {
+    for (let round = 1; round <= 2; round++) {
+      LIGHT_HIIT.forEach((name, i) => {
+        list.push({ phase: `軽めHIIT ${round}/2周`, name, sec: 20 });
+        if (!(round === 2 && i === LIGHT_HIIT.length - 1)) {
+          list.push({ phase: "休憩", name: "深呼吸", sec: 10 });
+        }
+      });
+    }
+  } else {
+    list.push({ phase: "ベース維持", name: "軽めジョグ / 回復有酸素", sec: 600 });
+  }
+  list.push({ phase: "仕上げ（自動開始）", name: "60秒ハムストリングスストレッチ", sec: 60 });
+  return list;
+}
+
+function renderTabs() {
+  const el = document.getElementById("tabs");
+  el.innerHTML = "";
+  DAYS.forEach((d, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = d;
+    b.className = "tab" + (i === selectedDay ? " active" : "");
+    b.onclick = () => { selectDay(i); };
+    el.appendChild(b);
+  });
+}
+
+function fmt(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function updateUI() {
+  const isPlanA = selectedDay === 1 || selectedDay === 4;
+  document.getElementById("restOpt").style.display = isPlanA ? "flex" : "none";
+  document.getElementById("menuLabel").textContent =
+    isPlanA ? `月・木：プランA（休憩${restSec}秒）→ 自動ストレッチ60秒`
+    : (selectedDay === 2 || selectedDay === 5) ? "火・金：軽めHIIT 4分 → 自動ストレッチ60秒"
+    : "水・土・日：軽めジョグ 10分 → 自動ストレッチ60秒";
+  document.getElementById("strengthNote").textContent = STRENGTH[selectedDay];
+
+  const cur = steps[idx];
+  if (!cur) {
+    document.getElementById("phaseLabel").textContent = "完了";
+    document.getElementById("exerciseLabel").textContent = "おつかれさまでした！";
+    document.getElementById("timeLabel").textContent = "00:00";
+    return;
+  }
+  document.getElementById("phaseLabel").textContent = cur.phase;
+  document.getElementById("exerciseLabel").textContent = cur.name;
+  document.getElementById("timeLabel").textContent = fmt(remain);
+}
+
+function stopTimer() {
+  running = false;
+  if (timerId) {
+    clearInterval(timerId);
+    timerId = null;
+  }
+  document.getElementById("startBtn").textContent = "スタート";
+}
+
+function selectDay(day) {
+  stopTimer();
+  selectedDay = day;
+  steps = buildSteps(day);
+  idx = 0;
+  remain = steps[0] ? steps[0].sec : 0;
+  renderTabs();
+  updateUI();
+}
+
+function tick() {
+  if (remain > 1) {
+    remain -= 1;
+    if (remain <= 3) beep(660, 90);
+    updateUI();
+    return;
+  }
+  idx += 1;
+  if (idx >= steps.length) {
+    stopTimer();
+    beep(1046, 350);
+    updateUI();
+    return;
+  }
+  remain = steps[idx].sec;
+  beep(880, 180);
+  updateUI();
+}
+
+document.getElementById("startBtn").addEventListener("click", () => {
+  if (running) {
+    stopTimer();
+    return;
+  }
+  if (idx >= steps.length) {
+    selectDay(selectedDay);
+  }
+  running = true;
+  document.getElementById("startBtn").textContent = "一時停止";
+  beep(880, 120);
+  timerId = setInterval(tick, 1000);
+});
+
+document.getElementById("resetBtn").addEventListener("click", () => {
+  selectDay(selectedDay);
+});
+
+document.querySelectorAll("#restOpt button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    restSec = Number(btn.dataset.rest);
+    document.querySelectorAll("#restOpt button").forEach(b => b.classList.toggle("active", b === btn));
+    selectDay(selectedDay);
+  });
+});
+
+selectDay(selectedDay);
+</script>
+</body>
+</html>
